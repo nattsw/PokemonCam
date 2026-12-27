@@ -1,0 +1,78 @@
+name: PokemonCam
+options:
+  bundleIdPrefix: md.natalie
+  deploymentTarget:
+    macOS: "14.0"
+configFiles:
+  Debug: Config/Signing.xcconfig
+  Release: Config/Signing.xcconfig
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    CODE_SIGN_STYLE: Automatic
+    # Bump this whenever the extension changes, so macOS replaces the installed copy.
+    CURRENT_PROJECT_VERSION: "29"
+targets:
+  PokemonCam:
+    type: application
+    platform: macOS
+    sources: [App]
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleDisplayName: PokemonCam
+        NSCameraUsageDescription: PokemonCam shows a live preview of its virtual camera.
+    entitlements:
+      path: App/PokemonCam.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.device.camera: true
+        com.apple.developer.system-extension.install: true
+        com.apple.security.application-groups:
+          - "$(TeamIdentifierPrefix)md.natalie.pokemoncam"
+    dependencies:
+      - target: CameraExtension
+        embed: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: md.natalie.pokemoncam
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+
+  CameraExtension:
+    type: system-extension
+    platform: macOS
+    sources: [CameraExtension, Shared]
+    info:
+      path: CameraExtension/Info.plist
+      properties:
+        CFBundlePackageType: SYSX
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSSystemExtensionUsageDescription: Adds the PokemonCam virtual camera.
+        NSCameraUsageDescription: PokemonCam reads your camera to apply the Ditto effect.
+        CMIOExtension:
+          CMIOExtensionMachServiceName: "$(TeamIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)"
+    entitlements:
+      path: CameraExtension/CameraExtension.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.device.camera: true
+        com.apple.security.application-groups:
+          - "$(TeamIdentifierPrefix)md.natalie.pokemoncam"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: md.natalie.pokemoncam.CameraExtension
+        PRODUCT_NAME: "$(PRODUCT_BUNDLE_IDENTIFIER)"
+
+  # Command-line harness that runs the same effect code on a still image.
+  # Ad-hoc signed, so it works without any developer account.
+  ditto-preview:
+    type: tool
+    platform: macOS
+    sources: [Shared, Preview]
+    settings:
+      base:
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+        DEVELOPMENT_TEAM: ""
+        PRODUCT_BUNDLE_IDENTIFIER: md.natalie.pokemoncam.preview

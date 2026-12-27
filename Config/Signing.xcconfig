@@ -1,0 +1,2 @@
+// Keep the paid Apple Developer team ID in the local, untracked file.
+#include? "Signing.local.xcconfig"
