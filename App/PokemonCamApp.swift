@@ -11,14 +11,15 @@ private let dittoModeSelector: CMIOObjectPropertySelector = 0x6474_6D64  // 'dtm
 struct PokemonCamApp: App {
   var body: some Scene {
     WindowGroup("PokemonCam") { ContentView() }
-      .windowResizability(.contentSize)
+      .windowResizability(.contentMinSize)
+      .defaultSize(width: 960, height: 790)
   }
 }
 
 struct ContentView: View {
   @StateObject private var installer = ExtensionInstaller()
   @StateObject private var cameraState = CameraPreviewState(deviceName: "PokemonCam")
-  @State private var dittoMode = "full-body"
+  private var dittoMode: String { cameraState.desiredMode }
   @State private var showCalibration = false
 
   var body: some View {
@@ -36,23 +37,30 @@ struct ContentView: View {
         }
       }
 
-      Text("Pick **PokemonCam** as your camera in Zoom, Meet or anything else. Hold your Ditto up to the camera, face forward so both eyes show, to turn into Ditto. Lower it, then show it again to turn back.")
+      Text("Pick **PokemonCam** as your camera in Zoom, Meet or anything else. Hold up a red-and-white Poké Ball for a moment with the button facing the camera to transform. Lower it, then show it again to turn back.")
         .fixedSize(horizontal: false, vertical: true)
 
-      Picker("Style", selection: $dittoMode) {
+      Text("Hold 👍 for half a second to cycle characters. Show ✌️ briefly for Shiny Ditto or to switch back. Lower your hand between gestures.")
+        .font(.callout)
+        .fixedSize(horizontal: false, vertical: true)
+
+      Picker("Style", selection: Binding(get: { dittoMode }, set: { mode in
+        cameraState.desiredMode = mode
+        CameraModeControl.setMode(mode, deviceName: "PokemonCam")
+      })) {
         Text("Ditto").tag("full-body")
-        Text("Ditto Bulbasaur").tag("bulbasaur")
+        Text("Bulbasaur").tag("bulbasaur")
+        Text("Charmander").tag("charmander")
+        Text("Squirtle").tag("squirtle")
+        Text("Shiny Ditto").tag("shiny")
         Text("Face only").tag("face-only")
       }
       .pickerStyle(.segmented)
-      .onChange(of: dittoMode) { _, newValue in
-        CameraModeControl.setMode(newValue, deviceName: "PokemonCam")
-      }
 
       ZStack {
-        CameraPreview(state: cameraState)
-          .frame(width: 480, height: 270)
-          .background(Color.black)
+        Color.black
+          .aspectRatio(16.0 / 9.0, contentMode: .fit)
+          .overlay { CameraPreview(state: cameraState) }
           .clipShape(RoundedRectangle(cornerRadius: 8))
 
         if !cameraState.isConnected {
@@ -68,6 +76,7 @@ struct ContentView: View {
           .padding()
         }
       }
+      .frame(minWidth: 640, maxWidth: .infinity, minHeight: 270, maxHeight: .infinity)
 
       HStack {
         Button("Reinstall") {
@@ -235,7 +244,8 @@ final class CameraPreviewState: ObservableObject {
   private var discoverySession: AVCaptureDevice.DiscoverySession?
   private var devicesObservation: NSKeyValueObservation?
   private var observers: [NSObjectProtocol] = []
-  private var desiredMode = "full-body"
+  @Published var desiredMode = "full-body"
+  private var stopModeListener: (() -> Void)?
   private var retryWorkItem: DispatchWorkItem?
 
   init(deviceName: String) {
@@ -243,6 +253,7 @@ final class CameraPreviewState: ObservableObject {
   }
 
   deinit {
+    stopModeListener?()
     devicesObservation?.invalidate()
     for obs in observers { NotificationCenter.default.removeObserver(obs) }
     stopSession()
@@ -352,11 +363,14 @@ final class CameraPreviewState: ObservableObject {
           self.session.commitConfiguration()
           self.session.startRunning()
 
-          let mode = self.desiredMode
-          DispatchQueue.main.async {
+          DispatchQueue.main.async { [self] in
             self.isConnected = true
             self.detail = "Connected"
-            CameraModeControl.setMode(mode, deviceName: self.deviceName)
+            self.stopModeListener?()
+            self.stopModeListener = CameraModeControl.observe(deviceName: self.deviceName) { [weak self] mode in
+              self?.desiredMode = mode
+            }
+            CameraModeControl.setMode(self.desiredMode, deviceName: self.deviceName)
           }
         } catch {
           DispatchQueue.main.async {
@@ -385,7 +399,7 @@ final class PreviewNSView: NSView {
     super.init(frame: .zero)
     wantsLayer = true
     let preview = AVCaptureVideoPreviewLayer(session: session)
-    preview.videoGravity = .resizeAspectFill
+    preview.videoGravity = .resizeAspect
     layer = preview
   }
 
@@ -393,7 +407,7 @@ final class PreviewNSView: NSView {
 }
 
 enum CameraModeControl {
-  static func setMode(_ mode: String, deviceName: String) {
+  private static func withDevice(_ deviceName: String, perform: (CMIOObjectID, CMIOObjectPropertyAddress) -> Void) {
     var devicesAddr = CMIOObjectPropertyAddress(
       mSelector: CMIOObjectPropertySelector(kCMIOHardwarePropertyDevices),
       mScope: CMIOObjectPropertyScope(kCMIOObjectPropertyScopeGlobal),
@@ -424,11 +438,42 @@ enum CameraModeControl {
         CMIOObjectGetPropertyData(id, &nameAddr, 0, nil, nameSize, &nameUsed, ptr)
       }) == noErr, (cfName as String?) == deviceName else { continue }
 
-      var modeAddr = CMIOObjectPropertyAddress(
+      let modeAddr = CMIOObjectPropertyAddress(
         mSelector: dittoModeSelector,
         mScope: CMIOObjectPropertyScope(kCMIOObjectPropertyScopeGlobal),
         mElement: CMIOObjectPropertyElement(kCMIOObjectPropertyElementMain)
       )
+      perform(id, modeAddr)
+      return
+    }
+  }
+
+  static func observe(deviceName: String, changed: @escaping (String) -> Void) -> (() -> Void)? {
+    var stop: (() -> Void)?
+    withDevice(deviceName) { id, address in
+      let listener: CMIOObjectPropertyListenerBlock = { _, _ in
+        var addr = address
+        var value: Unmanaged<CFString>?
+        var used: UInt32 = 0
+        let size = UInt32(MemoryLayout.size(ofValue: value))
+        guard CMIOObjectGetPropertyData(id, &addr, 0, nil, size, &used, &value) == noErr,
+              let value else { return }
+        changed(value.takeRetainedValue() as String)
+      }
+      var addr = address
+      if CMIOObjectAddPropertyListenerBlock(id, &addr, .main, listener) == noErr {
+        stop = {
+          var addr = address
+          _ = CMIOObjectRemovePropertyListenerBlock(id, &addr, .main, listener)
+        }
+      }
+    }
+    return stop
+  }
+
+  static func setMode(_ mode: String, deviceName: String) {
+    withDevice(deviceName) { id, address in
+      var modeAddr = address
       var cfValue: CFString = mode as CFString
       withUnsafePointer(to: &cfValue) { ptr in
         _ = CMIOObjectSetPropertyData(

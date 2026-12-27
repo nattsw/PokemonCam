@@ -15,12 +15,16 @@ final class TransformController {
   private var needsRelease = false
   private var lastToggle: TimeInterval = -.infinity
 
+  func triggerRecentlyVisible(at now: TimeInterval) -> Bool {
+    now - lastSeen <= dropoutGrace
+  }
+
   /// Returns true when this update toggled the mode.
   @discardableResult
   func update(triggerVisible: Bool, now: TimeInterval) -> Bool {
     if triggerVisible { lastSeen = now }
 
-    guard now - lastSeen <= dropoutGrace else {
+    guard triggerRecentlyVisible(at: now) else {
       visibleSince = nil
       needsRelease = false
       return false

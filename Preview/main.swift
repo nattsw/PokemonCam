@@ -29,6 +29,22 @@ func checkGestureTimeline() {
 
 checkGestureTimeline()
 
+var thumb = GestureHold()
+var switches: [Int] = []
+for tick in 0...40 {
+  // A quick flash, a held thumb with one missed sample, release, then another hold.
+  let visible = tick < 2 || (7...23).contains(tick) && tick != 16 || tick >= 31
+  if thumb.update(visible ? .thumbsUp : nil, at: Double(tick) * 0.12) == .thumbsUp { switches.append(tick) }
+}
+guard switches == [11, 35] else { fail("unexpected thumb switches: \(switches)") }
+print("thumb hold and release ok: \(switches)")
+var peace = GestureHold()
+let peaceSwitches = (0...28).filter { tick in
+  let gesture: HandGesture? = (12...18).contains(tick) ? nil : .peace
+  return peace.update(gesture, at: Double(tick) * 0.12) == .peace
+}
+precondition(peaceSwitches == [2, 21])
+
 let args = CommandLine.arguments
 guard args.count >= 3 else { fail("usage: ditto-preview <input image> <output dir>") }
 let outputDir = URL(fileURLWithPath: args[2], isDirectory: true)
@@ -51,22 +67,19 @@ func makePixelBuffer(_ image: CIImage) -> CVPixelBuffer {
 }
 
 func describe(_ label: String, _ buffer: CVPixelBuffer) {
-  let r = analyzer.triggerReport(in: buffer)
-  print(String(format: "%@: %@ (coverage %.3f, fill %.2f, dots %d, eyes %@)",
-               label, r.isTriggered ? "TRIGGER" : "no trigger", r.coverage, r.fill, r.dots,
-               r.hasEyes ? "yes" : "no"))
+  print("\(label):", analyzer.detectTrigger(in: buffer) ? "TRIGGER" : "no trigger")
 }
 
 let pixelBuffer = makePixelBuffer(image)
 let analyzer = FrameAnalyzer()
 describe("plain frame", pixelBuffer)
 
-// Negative check: a plain lavender card the same colour as the toy, with no eyes.
+// Red alone, without the button and belt, must not trigger a transformation.
 let cardRect = CGRect(x: image.extent.width * 0.55, y: image.extent.height * 0.1,
                       width: image.extent.width * 0.3, height: image.extent.height * 0.35)
-let lavenderCard = CIImage(color: CIColor(red: 0.80, green: 0.61, blue: 0.87))
+let redCard = CIImage(color: CIColor(red: 0.9, green: 0.1, blue: 0.1))
   .cropped(to: cardRect).composited(over: image)
-describe("plain lavender card", makePixelBuffer(lavenderCard))
+describe("plain red card", makePixelBuffer(redCard))
 
 if args.count >= 4 {
   guard let loadedTrigger = CIImage(contentsOf: URL(fileURLWithPath: args[3])) else {
@@ -145,6 +158,12 @@ func writeExpressionSheet(mode: DittoMode, filename: String) throws {
 
 try writeExpressionSheet(mode: .fullBody, filename: "sheet-full-body.png")
 try writeExpressionSheet(mode: .bulbasaur, filename: "sheet-bulbasaur.png")
+try writeExpressionSheet(mode: .charmander, filename: "sheet-charmander.png")
+try writeExpressionSheet(mode: .squirtle, filename: "sheet-squirtle.png")
+try writeExpressionSheet(mode: .shiny, filename: "sheet-shiny.png")
+precondition(DittoMode.fullBody.nextCharacter == .bulbasaur && DittoMode.bulbasaur.nextCharacter == .charmander
+             && DittoMode.charmander.nextCharacter == .squirtle && DittoMode.squirtle.nextCharacter == .fullBody
+             && DittoMode.faceOnly.nextCharacter == .faceOnly)
 if face != nil {
   try writeExpressionSheet(mode: .faceOnly, filename: "sheet-face-only.png")
 }

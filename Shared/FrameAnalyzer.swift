@@ -33,6 +33,10 @@ struct FaceFeatures {
   var tongueOut: Bool
   var faceRect: CGRect
   var faceContour: [CGPoint]
+  var headTopY: CGFloat? = nil
+
+  // Approximate the crown from the eyes if segmentation is temporarily unavailable.
+  var crownY: CGFloat { headTopY ?? (eyeA.y + eyeB.y) * 0.5 + 1.7 * eyeDistance }
 
   var eyeDistance: CGFloat { hypot(eyeB.x - eyeA.x, eyeB.y - eyeA.y) }
   var roll: CGFloat { atan2(eyeB.y - eyeA.y, eyeB.x - eyeA.x) }
@@ -86,7 +90,9 @@ struct FaceFeatures {
       hasBrows: other.hasBrows,
       tongueOut: other.tongueOut,
       faceRect: rect,
-      faceContour: blendedContour
+      faceContour: blendedContour,
+      // Hold the last reliable height through a mask dropout. Losing the face resets it.
+      headTopY: other.headTopY.map { mix(crownY, $0) } ?? headTopY
     )
   }
 }
@@ -105,177 +111,15 @@ final class FrameAnalyzer {
   private let faceRequest = VNDetectFaceLandmarksRequest()
 
   private let thumbnailContext = CIContext(options: [.cacheIntermediates: false])
-  private static let thumbWidth = 96
-  private static let thumbHeight = 54
-  private var thumbnail = [UInt8](repeating: 0, count: thumbWidth * thumbHeight * 4)
+  private let ballDetector = PokeBallDetector()
 
-  struct TriggerReport {
-    /// Share of the frame that is lavender.
-    var coverage: Double = 0
-    /// Share of the lavender bounding box that is lavender.
-    var fill: Double = 0
-    /// Number of eye-like dots found inside the lavender patch.
-    var dots = 0
-    var hasEyes = false
-
-    var isTriggered: Bool { coverage > 0.03 && fill > 0.35 && hasEyes }
-  }
-
-  /// True when your Ditto toy is in view: a large lavender blob with two dark dot eyes.
   func detectTrigger(in pixelBuffer: CVPixelBuffer) -> Bool {
-    triggerReport(in: pixelBuffer).isTriggered
+    ballDetector.detect(in: pixelBuffer, context: thumbnailContext)
   }
 
-  func triggerReport(in pixelBuffer: CVPixelBuffer) -> TriggerReport {
-    var report = TriggerReport()
-    let source = CIImage(cvPixelBuffer: pixelBuffer)
-    guard source.extent.width > 0, source.extent.height > 0,
-      let patch = lavenderPatch(in: source)
-    else { return report }
-
-    report.coverage = patch.coverage
-    report.fill = patch.fill
-    // Only zoom in when the patch could qualify, to keep the per-frame cost low.
-    guard patch.coverage > 0.03, patch.fill > 0.35 else { return report }
-
-    let eyes = findDotEyes(in: source, region: patch.rect)
-    report.dots = eyes.dots
-    report.hasEyes = eyes.pairFound
-    return report
-  }
-
-  /// Finds the lavender area on a small thumbnail of the frame.
-  private func lavenderPatch(in source: CIImage) -> (coverage: Double, fill: Double, rect: CGRect)? {
-    let w = Self.thumbWidth
-    let h = Self.thumbHeight
-    let extent = source.extent
-    let small = source
-      .transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
-      .transformed(by: CGAffineTransform(scaleX: CGFloat(w) / extent.width, y: CGFloat(h) / extent.height))
-    thumbnailContext.render(
-      small, toBitmap: &thumbnail, rowBytes: w * 4,
-      bounds: CGRect(x: 0, y: 0, width: w, height: h),
-      format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
-
-    var count = 0
-    var minX = w, maxX = -1, minRow = h, maxRow = -1
-    for row in 0..<h {
-      for x in 0..<w {
-        let i = (row * w + x) * 4
-        guard Self.isLavender(thumbnail[i], thumbnail[i + 1], thumbnail[i + 2]) else { continue }
-        count += 1
-        minX = min(minX, x); maxX = max(maxX, x)
-        minRow = min(minRow, row); maxRow = max(maxRow, row)
-      }
-    }
-    guard count > 0 else { return nil }
-
-    // Bitmap rows run top to bottom; Core Image's y axis runs bottom to top.
-    let scaleX = extent.width / CGFloat(w)
-    let scaleY = extent.height / CGFloat(h)
-    let rect = CGRect(
-      x: extent.minX + CGFloat(minX) * scaleX,
-      y: extent.maxY - CGFloat(maxRow + 1) * scaleY,
-      width: CGFloat(maxX - minX + 1) * scaleX,
-      height: CGFloat(maxRow - minRow + 1) * scaleY
-    ).insetBy(dx: -scaleX, dy: -scaleY).intersection(extent)
-
-    let coverage = Double(count) / Double(w * h)
-    let fill = Double(count) / Double((maxX - minX + 1) * (maxRow - minRow + 1))
-    return (coverage, fill, rect)
-  }
-
-  /// Looks for two small, round, dark dots side by side inside the lavender region.
-  private func findDotEyes(in source: CIImage, region: CGRect) -> (dots: Int, pairFound: Bool) {
-    guard region.width > 4, region.height > 4 else { return (0, false) }
-    let w = 160
-    let h = min(320, max(24, Int(CGFloat(w) * region.height / region.width)))
-    let crop = source.cropped(to: region)
-      .transformed(by: CGAffineTransform(translationX: -region.minX, y: -region.minY))
-      .transformed(by: CGAffineTransform(scaleX: CGFloat(w) / region.width, y: CGFloat(h) / region.height))
-    var pixels = [UInt8](repeating: 0, count: w * h * 4)
-    thumbnailContext.render(
-      crop, toBitmap: &pixels, rowBytes: w * 4,
-      bounds: CGRect(x: 0, y: 0, width: w, height: h),
-      format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
-
-    var dark = [Bool](repeating: false, count: w * h)
-    for i in 0..<(w * h) {
-      let brightest = max(pixels[i * 4], pixels[i * 4 + 1], pixels[i * 4 + 2])
-      dark[i] = brightest < 97  // brightness below ~0.38
-    }
-
-    // Group dark pixels into connected blobs.
-    struct Blob { var area = 0; var minX: Int; var maxX: Int; var minY: Int; var maxY: Int; var sumX = 0; var sumY = 0 }
-    var visited = [Bool](repeating: false, count: w * h)
-    var blobs: [Blob] = []
-    var stack: [Int] = []
-    for start in 0..<(w * h) where dark[start] && !visited[start] {
-      var blob = Blob(minX: w, maxX: -1, minY: h, maxY: -1)
-      visited[start] = true
-      stack.append(start)
-      while let i = stack.popLast() {
-        let x = i % w, y = i / w
-        blob.area += 1; blob.sumX += x; blob.sumY += y
-        blob.minX = min(blob.minX, x); blob.maxX = max(blob.maxX, x)
-        blob.minY = min(blob.minY, y); blob.maxY = max(blob.maxY, y)
-        for (nx, ny) in [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)]
-        where nx >= 0 && nx < w && ny >= 0 && ny < h {
-          let n = ny * w + nx
-          if dark[n] && !visited[n] { visited[n] = true; stack.append(n) }
-        }
-      }
-      blobs.append(blob)
-    }
-
-    // Eye dots: small, roughly round, solid, and not touching the edge (hair, background).
-    let maxArea = Double(w * h) * 0.012
-    let dots = blobs.filter { b in
-      let bw = b.maxX - b.minX + 1, bh = b.maxY - b.minY + 1
-      let aspect = Double(bw) / Double(bh)
-      return b.area >= 2 && Double(b.area) <= maxArea
-        && (0.4...2.5).contains(aspect)
-        && Double(b.area) / Double(bw * bh) > 0.4
-        && b.minX > 0 && b.minY > 0 && b.maxX < w - 1 && b.maxY < h - 1
-    }
-
-    for i in 0..<dots.count {
-      for j in (i + 1)..<dots.count {
-        let a = dots[i], b = dots[j]
-        let ax = Double(a.sumX) / Double(a.area), ay = Double(a.sumY) / Double(a.area)
-        let bx = Double(b.sumX) / Double(b.area), by = Double(b.sumY) / Double(b.area)
-        let sameHeight = abs(ay - by) / Double(h) < 0.1
-        let spacing = abs(ax - bx) / Double(w)
-        let similarSize = Double(max(a.area, b.area)) / Double(min(a.area, b.area)) < 3.5
-        if sameHeight && (0.1...0.6).contains(spacing) && similarSize {
-          return (dots.count, true)
-        }
-      }
-    }
-    return (dots.count, false)
-  }
-
-  /// Lavender measured from Natalie's toy on her webcam is hue ~280–286°, saturation 0.22–0.37,
-  /// brightness 0.6+ (a reference picture of the same character sits lower, at 257–275°).
-  /// The range covers both, with margin for white balance and room lighting.
-  static func isLavender(_ r: UInt8, _ g: UInt8, _ b: UInt8) -> Bool {
-    let rf = Double(r) / 255, gf = Double(g) / 255, bf = Double(b) / 255
-    let maxC = max(rf, gf, bf), minC = min(rf, gf, bf)
-    let delta = maxC - minC
-    guard maxC > 0.45, delta > 0 else { return false }
-    let saturation = delta / maxC
-    guard (0.12...0.6).contains(saturation) else { return false }
-
-    var hue: Double
-    if maxC == rf {
-      hue = 60 * ((gf - bf) / delta).truncatingRemainder(dividingBy: 6)
-    } else if maxC == gf {
-      hue = 60 * ((bf - rf) / delta + 2)
-    } else {
-      hue = 60 * ((rf - gf) / delta + 4)
-    }
-    if hue < 0 { hue += 360 }
-    return (250...300).contains(hue)
+  func personMask(in pixelBuffer: CVPixelBuffer) -> CVPixelBuffer? {
+    guard (try? segmentationHandler.perform([segmentation], on: pixelBuffer, orientation: .up)) != nil else { return nil }
+    return segmentation.results?.first?.pixelBuffer
   }
 
   func analyzeAppearance(of pixelBuffer: CVPixelBuffer) -> (mask: CIImage?, face: FaceFeatures?) {
@@ -284,12 +128,7 @@ final class FrameAnalyzer {
       height: CVPixelBufferGetHeight(pixelBuffer)
     )
 
-    var mask: CIImage?
-    if (try? segmentationHandler.perform([segmentation], on: pixelBuffer, orientation: .up)) != nil,
-      let result = segmentation.results?.first
-    {
-      mask = CIImage(cvPixelBuffer: result.pixelBuffer)
-    }
+    let personMask = personMask(in: pixelBuffer)
 
     var face: FaceFeatures?
     let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up)
@@ -300,7 +139,49 @@ final class FrameAnalyzer {
       face = largest.flatMap { Self.features(from: $0, imageSize: size, pixelBuffer: pixelBuffer, context: thumbnailContext) }
     }
 
-    return (mask, face)
+    if let personMask, let detected = face {
+      face?.headTopY = Self.headTop(in: personMask, face: detected, imageSize: size)
+    }
+    return (personMask.map { CIImage(cvPixelBuffer: $0) }, face)
+  }
+
+  /// Scan a narrow strip from the eyes up, before the background mask is expanded.
+  /// A hand beside the head or separated from it by background should not change the height.
+  static func headTop(in mask: CVPixelBuffer, face: FaceFeatures, imageSize: CGSize) -> CGFloat? {
+    let width = CVPixelBufferGetWidth(mask), height = CVPixelBufferGetHeight(mask)
+    guard imageSize.width > 0, imageSize.height > 0, face.eyeDistance > 0,
+      CVPixelBufferGetPixelFormatType(mask) == kCVPixelFormatType_OneComponent8,
+      CVPixelBufferLockBaseAddress(mask, .readOnly) == kCVReturnSuccess
+    else { return nil }
+    defer { CVPixelBufferUnlockBaseAddress(mask, .readOnly) }
+    guard let pixels = CVPixelBufferGetBaseAddress(mask)?.assumingMemoryBound(to: UInt8.self) else { return nil }
+    let stride = CVPixelBufferGetBytesPerRow(mask)
+    let scaleX = CGFloat(width) / imageSize.width
+    let scaleY = CGFloat(height) / imageSize.height
+    let midX = (face.eyeA.x + face.eyeB.x) * 0.5
+    let midY = (face.eyeA.y + face.eyeB.y) * 0.5
+    let halfBand = face.eyeDistance * 0.32
+    let left = max(0, Int((midX - halfBand) * scaleX))
+    let right = min(width, Int((midX + halfBand) * scaleX) + 1)
+    // Vision landmarks start at the bottom; pixel buffer row zero is at the top.
+    let eyeRow = Int((imageSize.height - midY) * scaleY)
+    guard left < right, (0..<height).contains(eyeRow) else { return nil }
+    var top = eyeRow
+    for row in (0...eyeRow).reversed() {
+      let start = pixels.advanced(by: row * stride)
+      var covered = 0
+      for x in left..<right where start[x] >= 128 { covered += 1 }
+      if covered * 2 >= right - left {
+        top = row
+      } else if top - row >= 2 {
+        break
+      }
+    }
+    let crown = imageSize.height - CGFloat(top) / scaleY
+    let rise = (crown - midY) / face.eyeDistance
+    // Reject an empty mask or a joined hand extending far above the hair.
+    guard top < eyeRow, top == 0 || rise >= 0.6, rise <= 2.5 else { return nil }
+    return crown
   }
 
   static func features(

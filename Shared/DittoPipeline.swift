@@ -7,7 +7,8 @@ final class DittoPipeline {
   let analyzer = FrameAnalyzer()
   let controller = TransformController()
   let renderer = DittoRenderer()
-  var mode: DittoMode = .fullBody
+  let background = BackgroundMemory()
+  private let hands = HandGestureDetector()
 
   private struct NeutralBaseline {
     var mouthWidth: CGFloat
@@ -17,6 +18,7 @@ final class DittoPipeline {
     var samples: Int
   }
 
+  private var transitionStart: TimeInterval?
   private var frameIndex = 0
   private var face: FaceFeatures?
   private var framesWithoutFace = 0
@@ -26,17 +28,32 @@ final class DittoPipeline {
   private var shown: DittoExpression = .neutral
   private var pending: (expression: DittoExpression, since: TimeInterval)?
 
-  func process(_ pixelBuffer: CVPixelBuffer, now: TimeInterval) -> CIImage {
+  func process(_ pixelBuffer: CVPixelBuffer, now: TimeInterval, mode: DittoMode,
+               switchCharacter: (HandGesture) -> DittoMode) -> CIImage {
     frameIndex += 1
 
     // Checking every other frame is plenty for a half-second hold.
-    if frameIndex % 2 == 0 {
-      controller.update(triggerVisible: analyzer.detectTrigger(in: pixelBuffer), now: now)
+    if frameIndex % 2 == 0,
+       controller.update(triggerVisible: analyzer.detectTrigger(in: pixelBuffer), now: now) {
+      transitionStart = now
     }
+    if mode == .faceOnly { transitionStart = nil }
 
+    var character = mode
+    if !controller.isDitto || mode == .faceOnly {
+      hands.reset()
+    } else if let gesture = hands.detect(pixelBuffer, now: now) {
+      character = switchCharacter(gesture)
+    }
     let source = CIImage(cvPixelBuffer: pixelBuffer)
     let amount = controller.amount(at: now)
+    // Vision may classify a held Poké Ball as part of the room.
+    let learnRoom = background.needsSample(at: now) && !controller.triggerRecentlyVisible(at: now)
     guard amount > 0 else {
+      if learnRoom {
+        let mask = analyzer.personMask(in: pixelBuffer).map { CIImage(cvPixelBuffer: $0) }
+        background.observe(source, mask: mask, at: now)
+      }
       face = nil
       eyesClosedSince = nil
       baseline = nil
@@ -46,10 +63,12 @@ final class DittoPipeline {
     }
 
     let (mask, detected) = analyzer.analyzeAppearance(of: pixelBuffer)
+    if learnRoom { background.observe(source, mask: mask, at: now) }
     let expression = updateExpression(with: detected, now: now)
     return renderer.compose(
       source: source, mask: mask, face: face, amount: amount, time: now,
-      mode: mode, expressionOverride: expression
+      mode: character, expressionOverride: expression, rememberedRoom: background.room,
+      transition: CharacterTransition.at(transitionStart.map { now - $0 }, exiting: !controller.isDitto)
     )
   }
 

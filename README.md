@@ -1,6 +1,6 @@
 # PokemonCam
 
-A macOS virtual camera that turns you into an animated **Ditto** on video calls—triggered on cue by holding a real Ditto toy up to your webcam.
+A macOS virtual camera that turns you into an animated **Ditto** on video calls when you hold a red-and-white Poké Ball up to your webcam.
 
 Use **PokemonCam** as your camera in Zoom, Google Meet, FaceTime, or any app that supports macOS virtual cameras.
 
@@ -8,7 +8,7 @@ Use **PokemonCam** as your camera in Zoom, Google Meet, FaceTime, or any app tha
 
 1. **Open PokemonCam** from `/Applications/PokemonCam.app`. It automatically installs/updates the virtual camera extension and connects the live preview.
 2. **Pick PokemonCam** as your camera in your meeting app.
-3. **Hold up your Ditto toy** facing forward (so its eyes are visible) for about half a second to transform into Ditto.
+3. **Hold up a Poké Ball** for about 0.6 seconds with the red half on top and the center button facing the camera.
 4. **Lower it, then hold it up again** whenever you want to transform back into yourself.
 
 ### Styles
@@ -54,7 +54,7 @@ DEVELOPMENT_TEAM = YOUR_TEAM_ID
 You can test trigger detection and render still previews + expression sheets without touching the camera extension:
 
 ```sh
-./build/Debug/ditto-preview testdata/webcam-ditto-toy.png out
+./build/Debug/ditto-preview testdata/synthetic-face.jpg out path/to/pokeball.png
 ```
 
 This writes transition frames (`ditto-040.png`, `ditto-075.png`, `ditto-100.png`) and a full expression contact sheet (`sheet-full-body.png`, plus `sheet-face-only.png` when a face is detected).

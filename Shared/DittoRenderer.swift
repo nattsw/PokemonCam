@@ -1,7 +1,6 @@
 import CoreGraphics
 import CoreImage
 import Foundation
-import ImageIO
 
 enum DittoMode: String, CaseIterable {
   /// Option 1: Remove the whole person silhouette and place a large classic Ditto
@@ -9,8 +8,23 @@ enum DittoMode: String, CaseIterable {
   case fullBody = "full-body"
   /// Ditto transformed into Bulbasaur, sitting in the tall grass.
   case bulbasaur = "bulbasaur"
+  case charmander = "charmander"
+  case squirtle
+  case shiny
+
+  var isBlob: Bool { self == .fullBody || self == .shiny }
   /// Option 2: Erase only the face (including glasses) and draw Ditto's eyes & mouth on it.
   case faceOnly = "face-only"
+
+  var nextCharacter: DittoMode {
+    switch self {
+    case .fullBody: return .bulbasaur
+    case .bulbasaur: return .charmander
+    case .charmander: return .squirtle
+    case .squirtle, .shiny: return .fullBody
+    case .faceOnly: return .faceOnly
+    }
+  }
 }
 
 /// Renders either a full-body classic Ditto or a Ditto-face-only Transform effect,
@@ -22,14 +36,20 @@ final class DittoRenderer {
   private static let shadowColor = CGColor(srgbRed: 0.52, green: 0.35, blue: 0.82, alpha: 1)
   private static let deepBaseColor = CGColor(srgbRed: 0.38, green: 0.24, blue: 0.66, alpha: 1)
   private static let highlightColor = CGColor(srgbRed: 0.95, green: 0.91, blue: 1.00, alpha: 0.42)
-  private static let outlineColor = CGColor(srgbRed: 0.50, green: 0.35, blue: 0.76, alpha: 0.35)
+  private static let outlineColor = CGColor(srgbRed: 0.36, green: 0.23, blue: 0.56, alpha: 1)
+  private static let shinyOutline = CGColor(srgbRed: 0.10, green: 0.37, blue: 0.54, alpha: 1)
+  private static let shinyColors = [
+    CGColor(srgbRed: 0.67, green: 0.94, blue: 1, alpha: 1),
+    CGColor(srgbRed: 0.38, green: 0.83, blue: 1, alpha: 1),
+    CGColor(srgbRed: 0.20, green: 0.68, blue: 0.91, alpha: 1),
+    CGColor(srgbRed: 0.12, green: 0.49, blue: 0.74, alpha: 1),
+  ] as CFArray
 
   private static let inkColor = CGColor(srgbRed: 0.16, green: 0.12, blue: 0.20, alpha: 1)
   private static let tongueColor = CGColor(srgbRed: 0.88, green: 0.24, blue: 0.36, alpha: 1)
   private static let tongueCreaseColor = CGColor(srgbRed: 0.62, green: 0.14, blue: 0.24, alpha: 1)
   private static let sleepyMouthColor = CGColor(srgbRed: 0.84, green: 0.31, blue: 0.33, alpha: 1)
   private static let shockedMouthFill = CGColor(srgbRed: 0.90, green: 0.55, blue: 0.43, alpha: 1)
-  private static let shockedMouthStroke = CGColor(srgbRed: 0.32, green: 0.16, blue: 0.12, alpha: 1)
   private static let blushColor = CGColor(srgbRed: 0.98, green: 0.53, blue: 0.55, alpha: 1)
   private static let joyYellowFill = CGColor(srgbRed: 1.0, green: 0.91, blue: 0.58, alpha: 1)
   private static let joyYellowStroke = CGColor(srgbRed: 0.96, green: 0.78, blue: 0.32, alpha: 1)
@@ -43,35 +63,7 @@ final class DittoRenderer {
   private static let grassSunlit = CGColor(srgbRed: 0.62, green: 0.82, blue: 0.44, alpha: 1)
   private static let groundShadow = CGColor(srgbRed: 0.08, green: 0.20, blue: 0.13, alpha: 0.55)
 
-  // Ditto Bulbasaur palette (matching sticker & plush references).
-  private static let bulbaHighlight = CGColor(srgbRed: 0.67, green: 0.94, blue: 0.90, alpha: 1)
-  private static let bulbaBody = CGColor(srgbRed: 0.54, green: 0.86, blue: 0.82, alpha: 1)
-  private static let bulbaShadow = CGColor(srgbRed: 0.39, green: 0.72, blue: 0.68, alpha: 1)
-  private static let bulbaSpot = CGColor(srgbRed: 0.14, green: 0.56, blue: 0.50, alpha: 1)
-  private static let bulbaBulbLight = CGColor(srgbRed: 0.53, green: 0.85, blue: 0.58, alpha: 1)
-  private static let bulbaBulb = CGColor(srgbRed: 0.40, green: 0.75, blue: 0.47, alpha: 1)
-  private static let bulbaBulbDark = CGColor(srgbRed: 0.25, green: 0.55, blue: 0.34, alpha: 1)
-  private static let bulbaClaw = CGColor(srgbRed: 0.97, green: 0.92, blue: 0.86, alpha: 1)
-  private static let bulbaOutline = CGColor(srgbRed: 0.447, green: 0.439, blue: 0.388, alpha: 1)
-
   private let workContext = CIContext(options: [.cacheIntermediates: false])
-  private lazy var bulbasaurSprite: CGImage? = Self.loadBundledImage(named: "bulbasaur-body")
-
-  private static func loadBundledImage(named name: String) -> CGImage? {
-    let candidates: [URL?] = [
-      Bundle.main.url(forResource: name, withExtension: "png"),
-      URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-        .appendingPathComponent("Shared/Resources/\(name).png"),
-    ]
-    for case let url? in candidates {
-      if let src = CGImageSourceCreateWithURL(url as CFURL, nil),
-        let cg = CGImageSourceCreateImageAtIndex(src, 0, nil)
-      {
-        return cg
-      }
-    }
-    return nil
-  }
 
   /// - Parameters:
   ///   - mask: person segmentation mask at any resolution
@@ -83,7 +75,9 @@ final class DittoRenderer {
     amount: CGFloat,
     time: TimeInterval,
     mode: DittoMode = .fullBody,
-    expressionOverride: DittoExpression? = nil
+    expressionOverride: DittoExpression? = nil,
+    rememberedRoom: CIImage? = nil,
+    transition: CharacterTransition? = nil
   ) -> CIImage {
     let extent = source.extent
     guard amount > 0.001, extent.width > 0, extent.height > 0 else { return source }
@@ -91,14 +85,10 @@ final class DittoRenderer {
     let expression = expressionOverride ?? face?.expression ?? .neutral
 
     switch mode {
-    case .fullBody:
+    case .fullBody, .shiny, .bulbasaur, .charmander, .squirtle:
       return composeCharacter(
         source: source, mask: mask, face: face, amount: amount, time: time,
-        expression: expression, character: .fullBody)
-    case .bulbasaur:
-      return composeCharacter(
-        source: source, mask: mask, face: face, amount: amount, time: time,
-        expression: expression, character: .bulbasaur)
+        expression: expression, character: mode, rememberedRoom: rememberedRoom, transition: transition)
     case .faceOnly:
       return composeFaceOnly(
         source: source, face: face, amount: amount, time: time, expression: expression)
@@ -114,7 +104,9 @@ final class DittoRenderer {
     amount: CGFloat,
     time: TimeInterval,
     expression: DittoExpression,
-    character: DittoMode
+    character: DittoMode,
+    rememberedRoom: CIImage?,
+    transition: CharacterTransition?
   ) -> CIImage {
     let extent = source.extent
     var backdrop = source
@@ -134,10 +126,12 @@ final class DittoRenderer {
         .applyingGaussianBlur(sigma: 6)
         .cropped(to: extent)
 
-      let cleanRoom = inpaintHole(source: source, holeMask: dilatedMask, extent: extent)
+      let fallback = inpaintHole(source: source, holeMask: dilatedMask, extent: extent)
         ?? source.clampedToExtent().applyingGaussianBlur(sigma: 48).cropped(to: extent)
+      let cleanRoom = rememberedRoom?.composited(over: fallback) ?? fallback
 
-      let bgFade = clamp01(amount * 1.4)
+      // Keep the real camera hidden through the poof, then reveal it with the grass exit.
+      let bgFade = transition?.exiting == true ? 1 - (transition?.grassRemoval ?? 0) : clamp01(amount * 1.4)
       let scaledPersonMask = featheredMask.applyingFilter("CIColorMatrix", parameters: [
         "inputRVector": CIVector(x: bgFade, y: 0, z: 0, w: 0),
         "inputGVector": CIVector(x: bgFade, y: 0, z: 0, w: 0),
@@ -153,7 +147,7 @@ final class DittoRenderer {
 
     guard let sprite = renderCharacterInGrass(
       extent: extent, face: face, amount: amount, time: time,
-      expression: expression, character: character
+      expression: expression, character: character, transition: transition
     ) else { return backdrop }
 
     return sprite.composited(over: backdrop).cropped(to: extent)
@@ -165,7 +159,8 @@ final class DittoRenderer {
     amount: CGFloat,
     time: TimeInterval,
     expression: DittoExpression,
-    character: DittoMode
+    character: DittoMode,
+    transition: CharacterTransition?
   ) -> CIImage? {
     let width = Int(extent.width)
     let height = Int(extent.height)
@@ -188,63 +183,64 @@ final class DittoRenderer {
     ctx.setLineCap(.round)
     ctx.setLineJoin(.round)
 
-    // Large Ditto sitting solidly on the bottom of the screen, scaling with your distance
-    // and stretching/squishing as you nod or talk.
-    let defaultRadius = min(extent.width * 0.42, extent.height * 0.49)
-    let baseRadius: CGFloat
+    // Fit the resting silhouette from the grass to the smoothed crown, including Ditto's
+    // curved outline and the small transparent margins in the other vector view boxes.
+    let bottomY = extent.minY + extent.height * 0.055
+    let heightInRadii: CGFloat = character.isBlob ? 1.69 : 1.845
+    let measuredHeight = face.map { $0.crownY - bottomY } ?? extent.height * 0.70
+    let restingHeight = min(extent.height * 0.90, max(extent.height * 0.30, measuredHeight))
+    let baseRadius = min(extent.width * 0.39, restingHeight / heightInRadii)
     let anchorX: CGFloat
     let roll: CGFloat
-    let nodStretch: CGFloat
     let talkBounce: CGFloat
 
     if let face {
       let eyeMidX = (face.eyeA.x + face.eyeB.x) * 0.5
-      let eyeMidY = (face.eyeA.y + face.eyeB.y) * 0.5
-      // Scale smoothly as you lean closer to or further from the camera.
-      let depthFactor = min(max((face.eyeDistance / extent.height) / 0.16, 0.80), 1.24)
-      baseRadius = defaultRadius * depthFactor
-
       let margin = baseRadius * 0.68
       anchorX = min(max(eyeMidX, extent.minX + margin), extent.maxX - margin)
       roll = max(-0.45, min(0.45, face.roll))
-
-      // Nodding / moving up-down gently stretches or squishes Ditto.
-      let normY = (eyeMidY - extent.midY) / (extent.height * 0.35)
-      nodStretch = max(-0.05, min(0.06, normY * 0.05))
 
       // Subtle bounce when talking.
       let talkEnergy = clamp01((face.mouthOpen - 0.14) / 0.45)
       talkBounce = talkEnergy * 0.025 * CGFloat(abs(sin(time * 7.0)))
     } else {
-      baseRadius = defaultRadius
       anchorX = extent.midX
       roll = 0
-      nodStretch = 0
       talkBounce = 0
     }
 
-    let pop = easeOutBack(amount)
-    let spriteScale = 0.45 + 0.55 * pop
-    let alpha = clamp01(amount * 1.8)
+    let exiting = transition?.exiting == true
+    let spriteScale = exiting ? 1 : 0.45 + 0.55 * easeOutBack(amount)
+    let alpha: CGFloat = exiting ? 1 : clamp01(amount * 1.8)
     let radius = baseRadius * spriteScale
 
-    // Calm, squishy idle breathing, subtle sway, and talk/nod stretch anchored to the bottom.
+    // Head tracking already follows nods. Add only idle breathing, sway and expression motion.
     let breathe = CGFloat(sin(time * 2.0))
     let joyBounce: CGFloat = expression == .bigSmile ? 0.018 * CGFloat(abs(sin(time * 4.2))) : 0
-    let stretchY = 1.0 - 0.018 * breathe + nodStretch + talkBounce + joyBounce
+    let stretchY = 1.0 - 0.018 * breathe + talkBounce + joyBounce
     let stretchX = 1.0 / sqrt(max(0.85, stretchY))
     let idleSway = 0.014 * CGFloat(sin(time * 1.2))
 
     // Sit Ditto comfortably on top of the wild grass patch near the bottom of the frame.
-    let bottomY = extent.minY + extent.height * 0.055
-    let center = CGPoint(x: anchorX, y: bottomY + radius * 0.85 * stretchY)
+    let squash = transition?.squash ?? 0
+    let lift = (transition?.lift ?? 0) * extent.height / 540
+    // Keep the bulb and ears inside the frame during the bounce, even up close.
+    let headroom = max(0, extent.maxY - bottomY - lift - extent.height * 0.015)
+    let bodyHeight = radius * stretchY * (1 - squash) * (character.isBlob ? 1.70 : 1.85)
+    let growth = transition.map { min($0.scale, max(1, headroom / bodyHeight)) } ?? 1
+    let center = CGPoint(x: anchorX, y: bottomY + lift + radius * 0.85 * stretchY * growth * (1 - squash))
 
     // Back layer: wild Pokémon grass patch & ground shadow behind Ditto.
+    let removal = transition?.grassRemoval ?? 0
+    ctx.saveGState()
+    ctx.translateBy(x: 0, y: -extent.height * 0.38 * removal)
     drawWildGrassBack(in: ctx, space: space, extent: extent, anchorX: anchorX, bottomY: bottomY,
-                      radius: radius, alpha: alpha, time: time)
+                      radius: radius * growth * (character == .charmander ? 0.78 : 1), alpha: alpha * (1 - removal), time: time)
+    ctx.restoreGState()
+    transition?.draw(in: ctx, extent: extent, anchorX: anchorX, bottomY: bottomY, foreground: false)
 
     // Brief lavender Transform glow during transition.
-    let flashIntensity = sin(amount * .pi)
+    let flashIntensity = transition == nil ? sin(amount * .pi) : 0
     if flashIntensity > 0.02 {
       ctx.saveGState()
       ctx.translateBy(x: center.x, y: center.y)
@@ -262,16 +258,22 @@ final class DittoRenderer {
       ctx.restoreGState()
     }
 
+    if growth == 0 {
+      transition?.draw(in: ctx, extent: extent, anchorX: anchorX, bottomY: bottomY, foreground: true)
+      return ctx.makeImage().map {
+        CIImage(cgImage: $0).transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY))
+      }
+    }
     ctx.saveGState()
     ctx.setAlpha(alpha)
     ctx.translateBy(x: center.x, y: center.y)
     ctx.rotate(by: roll * 0.35 + idleSway)
-    ctx.scaleBy(x: stretchX, y: stretchY)
+    ctx.scaleBy(x: stretchX * growth * (1 + squash), y: stretchY * growth * (1 - squash))
 
-    if character == .bulbasaur {
-      drawBulbasaurDitto(
-        in: ctx, space: space, radius: radius, roll: roll,
-        time: time, expression: expression, talkBounce: talkBounce
+    if !character.isBlob {
+      drawIllustratedDitto(
+        character, in: ctx, space: space, radius: radius, roll: roll,
+        time: time, expression: expression
       )
     } else {
       let bodyPath = makeClassicDittoPath(
@@ -282,7 +284,7 @@ final class DittoRenderer {
       ctx.addPath(bodyPath)
       ctx.clip()
 
-      let bodyGradColors = [
+      let bodyGradColors = character == .shiny ? Self.shinyColors : [
         Self.topHighlightColor,
         Self.bodyColor,
         Self.shadowColor,
@@ -326,8 +328,9 @@ final class DittoRenderer {
 
       // 2. Very subtle soft edge definition (no harsh cartoon outline).
       ctx.addPath(bodyPath)
-      ctx.setStrokeColor(Self.outlineColor)
-      ctx.setLineWidth(max(1.5, radius * 0.012))
+      let ink = character == .shiny ? Self.shinyOutline : Self.outlineColor
+      ctx.setStrokeColor(ink)
+      ctx.setLineWidth(max(1.5, radius * 0.019))
       ctx.strokePath()
 
       // 3. Facial expression positioned in the upper-middle of Ditto.
@@ -341,12 +344,15 @@ final class DittoRenderer {
         expression: expression,
         showJoyFlowers: true,
         flowerRadius: radius,
-        time: time
+        time: time,
+        outline: ink
       )
       ctx.restoreGState()
     }
 
     ctx.restoreGState()
+
+    transition?.draw(in: ctx, extent: extent, anchorX: anchorX, bottomY: bottomY, foreground: true)
 
     // Front layer: a few grass tufts peeking in front of Ditto's base.
     drawWildGrassFront(in: ctx, extent: extent, anchorX: anchorX, bottomY: bottomY,
@@ -500,45 +506,42 @@ final class DittoRenderer {
     ctx.fillPath()
   }
 
-  // MARK: - Ditto Bulbasaur
+  // MARK: - Illustrated characters
 
-  /// Renders the illustrated Ditto Bulbasaur sprite with live reactive Ditto expressions
-  /// drawn onto its blank face.
-  private func drawBulbasaurDitto(
-    in ctx: CGContext,
-    space: CGColorSpace,
-    radius r: CGFloat,
-    roll: CGFloat,
-    time: TimeInterval,
-    expression: DittoExpression,
-    talkBounce: CGFloat
+  private func drawIllustratedDitto(
+    _ character: DittoMode, in ctx: CGContext, space: CGColorSpace,
+    radius r: CGFloat, roll: CGFloat, time: TimeInterval, expression: DittoExpression
   ) {
-    guard let sprite = bulbasaurSprite else { return }
-
-    let aspect = CGFloat(sprite.width) / CGFloat(sprite.height)
+    let art: any VectorArt.Type
+    let xOffset, faceHeight, weight: CGFloat
+    switch character {
+    case .squirtle:
+      (art, xOffset, faceHeight, weight) = (SquirtleArt.self, -0.106, 0.68, 0.64)
+    case .charmander:
+      (art, xOffset, faceHeight, weight) = (CharmanderArt.self, -0.015, 0.64, 0.58)
+    case .bulbasaur:
+      (art, xOffset, faceHeight, weight) = (BulbasaurArt.self, -0.057, 0.394, 0.51)
+    default: return
+    }
     let drawH = r * 1.88
-    let drawW = drawH * aspect
+    let drawW = drawH * (art.size.width / art.size.height)
     let drawRect = CGRect(x: -drawW * 0.5, y: -r * 0.88, width: drawW, height: drawH)
+    art.draw(in: ctx, rect: drawRect, time: time)
 
     ctx.saveGState()
-    ctx.interpolationQuality = .high
-    ctx.draw(sprite, in: drawRect)
-
-    // Position Ditto's live reactive expression squarely on Bulbasaur's blank face
-    // using delicate linework matching the sprite's own outline weight.
-    let faceCenter = CGPoint(x: -drawW * 0.045, y: drawRect.minY + drawH * 0.36)
+    let faceCenter = CGPoint(x: drawW * xOffset, y: drawRect.minY + drawH * faceHeight)
     ctx.translateBy(x: faceCenter.x, y: faceCenter.y)
     ctx.rotate(by: roll * 0.25)
     drawExpression(
       in: ctx,
       space: space,
-      eyeSpacing: drawW * 0.27,
+      eyeSpacing: character == .bulbasaur ? drawW * 0.27 : drawH * (character == .squirtle ? 0.225 : 0.28),
       expression: expression,
       showJoyFlowers: true,
       flowerRadius: r * 0.95,
       time: time,
-      lineScale: 0.46,
-      ink: Self.bulbaOutline
+      lineScale: weight,
+      outline: art.outline
     )
     ctx.restoreGState()
   }
@@ -920,8 +923,14 @@ final class DittoRenderer {
     flowerRadius: CGFloat,
     time: TimeInterval,
     lineScale: CGFloat = 1.0,
-    ink: CGColor = DittoRenderer.inkColor
+    outline: CGColor? = nil
   ) {
+    // Keep the outline hue but give small facial features slightly more contrast.
+    let characterInk = outline.map { color -> CGColor in
+      guard let rgb = color.components, rgb.count == 4 else { return color }
+      return CGColor(srgbRed: rgb[0] * 0.9, green: rgb[1] * 0.9, blue: rgb[2] * 0.9, alpha: color.alpha)
+    }
+    let ink = characterInk ?? Self.inkColor
     let halfEye = s * 0.5
     let eyeY = s * 0.16
     let mouthY = -s * 0.14
@@ -1052,11 +1061,11 @@ final class DittoRenderer {
       ctx.strokePath()
 
     case .sleepy:
-      // Small reddish-pink sleepy pill mouth (moon Ditto reference).
+      // Face-only mode retains its pink sleepy mouth.
       let pw = s * 0.54
       let ph = s * 0.13
       let pill = CGRect(x: -pw * 0.5, y: mouthY - ph * 0.5, width: pw, height: ph)
-      ctx.setFillColor(Self.sleepyMouthColor)
+      ctx.setFillColor(characterInk ?? Self.sleepyMouthColor)
       ctx.addPath(CGPath(roundedRect: pill, cornerWidth: ph * 0.5, cornerHeight: ph * 0.5, transform: nil))
       ctx.fillPath()
 
@@ -1081,7 +1090,7 @@ final class DittoRenderer {
       ctx.fillPath()
 
       ctx.addPath(tonguePath)
-      ctx.setStrokeColor(Self.tongueCreaseColor)
+      ctx.setStrokeColor(characterInk ?? Self.tongueCreaseColor)
       ctx.setLineWidth(max(1.5, strokeW * 0.6))
       ctx.strokePath()
 
@@ -1115,15 +1124,30 @@ final class DittoRenderer {
       ctx.strokePath()
 
     case .shocked:
-      // Surprised-Pikachu / Shocked Ditto rounded salmon-peach `:O` mouth.
-      let mw = s * 0.62
-      let mh = s * 0.46
-      let mouthRect = CGRect(x: -mw * 0.5, y: mouthY - mh * 0.52, width: mw, height: mh)
+      // Soft, almost square opening with a raised tongue and a dark upper lip.
+      ctx.saveGState()
+      ctx.translateBy(x: 0, y: mouthY)
+      ctx.scaleBy(x: s * 0.46, y: s * 0.40)
+      let opening = CGMutablePath()
+      opening.move(to: CGPoint(x: -0.5, y: 0.04))
+      opening.addCurve(to: CGPoint(x: -0.02, y: 0.5), control1: CGPoint(x: -0.5, y: 0.39), control2: CGPoint(x: -0.36, y: 0.5))
+      opening.addCurve(to: CGPoint(x: 0.49, y: 0.04), control1: CGPoint(x: 0.37, y: 0.5), control2: CGPoint(x: 0.49, y: 0.39))
+      opening.addCurve(to: CGPoint(x: 0.08, y: -0.49), control1: CGPoint(x: 0.51, y: -0.39), control2: CGPoint(x: 0.42, y: -0.49))
+      opening.addCurve(to: CGPoint(x: -0.5, y: 0.04), control1: CGPoint(x: -0.31, y: -0.49), control2: CGPoint(x: -0.5, y: -0.33))
+      opening.closeSubpath()
+      ctx.saveGState()
+      ctx.addPath(opening)
+      ctx.clip()
+      ctx.setFillColor(characterInk ?? CGColor(srgbRed: 0.32, green: 0.16, blue: 0.12, alpha: 1))
+      ctx.fill(opening.boundingBox)
       ctx.setFillColor(Self.shockedMouthFill)
-      ctx.fillEllipse(in: mouthRect)
-      ctx.setStrokeColor(Self.shockedMouthStroke)
-      ctx.setLineWidth(max(2.2, strokeW * 1.05))
-      ctx.strokeEllipse(in: mouthRect)
+      ctx.fillEllipse(in: CGRect(x: -0.38, y: -0.62, width: 0.94, height: 0.91))
+      ctx.restoreGState()
+      ctx.addPath(opening)
+      ctx.setStrokeColor(ink)
+      ctx.setLineWidth(strokeW / (s * 0.43))
+      ctx.strokePath()
+      ctx.restoreGState()
     }
 
     // 4. Optional floating yellow flowers for bigSmile (*joy* reference).

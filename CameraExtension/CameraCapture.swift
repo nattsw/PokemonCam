@@ -20,9 +20,10 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     }
   }
 
-  func stop() {
+  func stop(onStopped: @escaping () -> Void) {
     queue.async { [self] in
       if session.isRunning { session.stopRunning() }
+      onStopped()
     }
   }
 

@@ -60,6 +60,12 @@ final class ExtensionDeviceSource: NSObject, CMIOExtensionDeviceSource {
   private var bufferPool: CVPixelBufferPool?
   private let capture = CameraCapture()
   private let pipeline = DittoPipeline()
+  private var selectedMode: DittoMode = .fullBody {
+    didSet {
+      if selectedMode != .shiny && selectedMode != .faceOnly { regularMode = selectedMode }
+    }
+  }
+  private var regularMode: DittoMode = .fullBody
   private let ciContext = CIContext(options: [.cacheIntermediates: false])
 
   init(localizedName: String) {
@@ -106,7 +112,7 @@ final class ExtensionDeviceSource: NSObject, CMIOExtensionDeviceSource {
     if properties.contains(.deviceTransportType) { props.transportType = kIOAudioDeviceTransportTypeVirtual }
     if properties.contains(.deviceModel) { props.model = deviceModel }
     if properties.contains(modeProperty) {
-      let current = stateQueue.sync { pipeline.mode.rawValue }
+      let current = stateQueue.sync { selectedMode.rawValue }
       props.setPropertyState(CMIOExtensionPropertyState(value: current as NSString), forProperty: modeProperty)
     }
     return props
@@ -116,7 +122,7 @@ final class ExtensionDeviceSource: NSObject, CMIOExtensionDeviceSource {
     if let raw = deviceProperties.propertiesDictionary[modeProperty]?.value as? String,
       let mode = DittoMode(rawValue: raw)
     {
-      stateQueue.sync { pipeline.mode = mode }
+      stateQueue.sync { selectedMode = mode }
       cameraLog.info("Switched Ditto mode to \(mode.rawValue, privacy: .public)")
     }
   }
@@ -131,14 +137,30 @@ final class ExtensionDeviceSource: NSObject, CMIOExtensionDeviceSource {
   func stopStreaming() {
     stateQueue.sync {
       streamingCount = max(0, streamingCount - 1)
-      if streamingCount == 0 { capture.stop() }
+      if streamingCount == 0 {
+        capture.stop { [pipeline] in pipeline.background.reset() }
+      }
     }
   }
 
   private func send(frame: CVPixelBuffer) {
     guard let bufferPool else { return }
     let now = CMClockGetTime(CMClockGetHostTimeClock())
-    let image = aspectFill(pipeline.process(frame, now: now.seconds))
+    let mode = stateQueue.sync { selectedMode }
+    let image = aspectFill(pipeline.process(frame, now: now.seconds, mode: mode) { gesture in
+      let next = stateQueue.sync {
+        // A simultaneous picker change takes precedence over the gesture.
+        if selectedMode == mode && mode != .faceOnly {
+          switch gesture {
+          case .thumbsUp: selectedMode = regularMode.nextCharacter
+          case .peace: selectedMode = mode == .shiny ? regularMode : .shiny
+          }
+        }
+        return selectedMode
+      }
+      device.notifyPropertiesChanged([modeProperty: CMIOExtensionPropertyState<AnyObject>(value: next.rawValue as NSString)])
+      return next
+    })
 
     var output: CVPixelBuffer?
     guard CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, bufferPool, &output) == kCVReturnSuccess,
