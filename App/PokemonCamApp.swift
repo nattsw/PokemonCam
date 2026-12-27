@@ -19,6 +19,7 @@ struct ContentView: View {
   @StateObject private var installer = ExtensionInstaller()
   @StateObject private var cameraState = CameraPreviewState(deviceName: "PokemonCam")
   @State private var dittoMode = "full-body"
+  @State private var showCalibration = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
@@ -39,7 +40,8 @@ struct ContentView: View {
         .fixedSize(horizontal: false, vertical: true)
 
       Picker("Style", selection: $dittoMode) {
-        Text("Full Ditto").tag("full-body")
+        Text("Ditto").tag("full-body")
+        Text("Ditto Bulbasaur").tag("bulbasaur")
         Text("Face only").tag("face-only")
       }
       .pickerStyle(.segmented)
@@ -81,8 +83,11 @@ struct ContentView: View {
         Button("Refresh") {
           cameraState.reconnect(mode: dittoMode)
         }
+        Spacer()
+        Button("Calibrate expressions…") { showCalibration = true }
       }
       .disabled(installer.isBusy)
+      .sheet(isPresented: $showCalibration) { CalibrationView() }
 
       Text(installer.status)
         .font(.callout)

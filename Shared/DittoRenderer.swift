@@ -1,11 +1,14 @@
 import CoreGraphics
 import CoreImage
 import Foundation
+import ImageIO
 
 enum DittoMode: String, CaseIterable {
   /// Option 1: Remove the whole person silhouette and place a large classic Ditto
   /// sitting on the bottom of the frame.
   case fullBody = "full-body"
+  /// Ditto transformed into Bulbasaur, sitting in the tall grass.
+  case bulbasaur = "bulbasaur"
   /// Option 2: Erase only the face (including glasses) and draw Ditto's eyes & mouth on it.
   case faceOnly = "face-only"
 }
@@ -40,7 +43,35 @@ final class DittoRenderer {
   private static let grassSunlit = CGColor(srgbRed: 0.62, green: 0.82, blue: 0.44, alpha: 1)
   private static let groundShadow = CGColor(srgbRed: 0.08, green: 0.20, blue: 0.13, alpha: 0.55)
 
+  // Ditto Bulbasaur palette (matching sticker & plush references).
+  private static let bulbaHighlight = CGColor(srgbRed: 0.67, green: 0.94, blue: 0.90, alpha: 1)
+  private static let bulbaBody = CGColor(srgbRed: 0.54, green: 0.86, blue: 0.82, alpha: 1)
+  private static let bulbaShadow = CGColor(srgbRed: 0.39, green: 0.72, blue: 0.68, alpha: 1)
+  private static let bulbaSpot = CGColor(srgbRed: 0.14, green: 0.56, blue: 0.50, alpha: 1)
+  private static let bulbaBulbLight = CGColor(srgbRed: 0.53, green: 0.85, blue: 0.58, alpha: 1)
+  private static let bulbaBulb = CGColor(srgbRed: 0.40, green: 0.75, blue: 0.47, alpha: 1)
+  private static let bulbaBulbDark = CGColor(srgbRed: 0.25, green: 0.55, blue: 0.34, alpha: 1)
+  private static let bulbaClaw = CGColor(srgbRed: 0.97, green: 0.92, blue: 0.86, alpha: 1)
+  private static let bulbaOutline = CGColor(srgbRed: 0.447, green: 0.439, blue: 0.388, alpha: 1)
+
   private let workContext = CIContext(options: [.cacheIntermediates: false])
+  private lazy var bulbasaurSprite: CGImage? = Self.loadBundledImage(named: "bulbasaur-body")
+
+  private static func loadBundledImage(named name: String) -> CGImage? {
+    let candidates: [URL?] = [
+      Bundle.main.url(forResource: name, withExtension: "png"),
+      URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        .appendingPathComponent("Shared/Resources/\(name).png"),
+    ]
+    for case let url? in candidates {
+      if let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+        let cg = CGImageSourceCreateImageAtIndex(src, 0, nil)
+      {
+        return cg
+      }
+    }
+    return nil
+  }
 
   /// - Parameters:
   ///   - mask: person segmentation mask at any resolution
@@ -61,23 +92,29 @@ final class DittoRenderer {
 
     switch mode {
     case .fullBody:
-      return composeFullBody(
-        source: source, mask: mask, face: face, amount: amount, time: time, expression: expression)
+      return composeCharacter(
+        source: source, mask: mask, face: face, amount: amount, time: time,
+        expression: expression, character: .fullBody)
+    case .bulbasaur:
+      return composeCharacter(
+        source: source, mask: mask, face: face, amount: amount, time: time,
+        expression: expression, character: .bulbasaur)
     case .faceOnly:
       return composeFaceOnly(
         source: source, face: face, amount: amount, time: time, expression: expression)
     }
   }
 
-  // MARK: - Option 1: Full-body Ditto sitting on the bottom of the screen
+  // MARK: - Full-body characters (Ditto & Ditto Bulbasaur) sitting in the wild grass
 
-  private func composeFullBody(
+  private func composeCharacter(
     source: CIImage,
     mask: CIImage?,
     face: FaceFeatures?,
     amount: CGFloat,
     time: TimeInterval,
-    expression: DittoExpression
+    expression: DittoExpression,
+    character: DittoMode
   ) -> CIImage {
     let extent = source.extent
     var backdrop = source
@@ -114,19 +151,21 @@ final class DittoRenderer {
       ]).cropped(to: extent)
     }
 
-    guard let sprite = renderFullBodyDitto(
-      extent: extent, face: face, amount: amount, time: time, expression: expression
+    guard let sprite = renderCharacterInGrass(
+      extent: extent, face: face, amount: amount, time: time,
+      expression: expression, character: character
     ) else { return backdrop }
 
     return sprite.composited(over: backdrop).cropped(to: extent)
   }
 
-  private func renderFullBodyDitto(
+  private func renderCharacterInGrass(
     extent: CGRect,
     face: FaceFeatures?,
     amount: CGFloat,
     time: TimeInterval,
-    expression: DittoExpression
+    expression: DittoExpression,
+    character: DittoMode
   ) -> CIImage? {
     let width = Int(extent.width)
     let height = Int(extent.height)
@@ -229,76 +268,83 @@ final class DittoRenderer {
     ctx.rotate(by: roll * 0.35 + idleSway)
     ctx.scaleBy(x: stretchX, y: stretchY)
 
-    let bodyPath = makeClassicDittoPath(
-      radius: radius, time: time, expression: expression, talkBounce: talkBounce)
-
-    // 1. Soft 3D plush-vinyl shading (radial highlight on crown -> vibrant purple -> deep violet base).
-    ctx.saveGState()
-    ctx.addPath(bodyPath)
-    ctx.clip()
-
-    let bodyGradColors = [
-      Self.topHighlightColor,
-      Self.bodyColor,
-      Self.shadowColor,
-      Self.deepBaseColor,
-    ] as CFArray
-    if let grad = CGGradient(colorsSpace: space, colors: bodyGradColors, locations: [0.0, 0.45, 0.82, 1.0]) {
-      ctx.drawLinearGradient(
-        grad,
-        start: CGPoint(x: -radius * 0.15, y: radius * 0.92),
-        end: CGPoint(x: radius * 0.10, y: -radius * 0.88),
-        options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+    if character == .bulbasaur {
+      drawBulbasaurDitto(
+        in: ctx, space: space, radius: radius, roll: roll,
+        time: time, expression: expression, talkBounce: talkBounce
       )
+    } else {
+      let bodyPath = makeClassicDittoPath(
+        radius: radius, time: time, expression: expression, talkBounce: talkBounce)
+
+      // 1. Soft 3D plush-vinyl shading (radial highlight on crown -> vibrant purple -> deep violet base).
+      ctx.saveGState()
+      ctx.addPath(bodyPath)
+      ctx.clip()
+
+      let bodyGradColors = [
+        Self.topHighlightColor,
+        Self.bodyColor,
+        Self.shadowColor,
+        Self.deepBaseColor,
+      ] as CFArray
+      if let grad = CGGradient(colorsSpace: space, colors: bodyGradColors, locations: [0.0, 0.45, 0.82, 1.0]) {
+        ctx.drawLinearGradient(
+          grad,
+          start: CGPoint(x: -radius * 0.15, y: radius * 0.92),
+          end: CGPoint(x: radius * 0.10, y: -radius * 0.88),
+          options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+        )
+      }
+
+      // Soft radial ambient glow across the upper chest/crown for plush 3D volume.
+      let glowColors = [
+        Self.highlightColor,
+        Self.highlightColor.copy(alpha: 0.0)!,
+      ] as CFArray
+      if let radial = CGGradient(colorsSpace: space, colors: glowColors, locations: [0, 1]) {
+        ctx.drawRadialGradient(
+          radial,
+          startCenter: CGPoint(x: -radius * 0.18, y: radius * 0.58), startRadius: 0,
+          endCenter: CGPoint(x: -radius * 0.18, y: radius * 0.58), endRadius: radius * 0.75,
+          options: []
+        )
+        ctx.drawRadialGradient(
+          radial,
+          startCenter: CGPoint(x: -radius * 0.78, y: radius * 0.42), startRadius: 0,
+          endCenter: CGPoint(x: -radius * 0.78, y: radius * 0.42), endRadius: radius * 0.34,
+          options: []
+        )
+        ctx.drawRadialGradient(
+          radial,
+          startCenter: CGPoint(x: radius * 0.80, y: radius * 0.24), startRadius: 0,
+          endCenter: CGPoint(x: radius * 0.80, y: radius * 0.24), endRadius: radius * 0.32,
+          options: []
+        )
+      }
+      ctx.restoreGState()
+
+      // 2. Very subtle soft edge definition (no harsh cartoon outline).
+      ctx.addPath(bodyPath)
+      ctx.setStrokeColor(Self.outlineColor)
+      ctx.setLineWidth(max(1.5, radius * 0.012))
+      ctx.strokePath()
+
+      // 3. Facial expression positioned in the upper-middle of Ditto.
+      ctx.saveGState()
+      ctx.translateBy(x: 0, y: radius * 0.32)
+      ctx.rotate(by: roll * 0.42)
+      drawExpression(
+        in: ctx,
+        space: space,
+        eyeSpacing: radius * 0.44,
+        expression: expression,
+        showJoyFlowers: true,
+        flowerRadius: radius,
+        time: time
+      )
+      ctx.restoreGState()
     }
-
-    // Soft radial ambient glow across the upper chest/crown for plush 3D volume.
-    let glowColors = [
-      Self.highlightColor,
-      Self.highlightColor.copy(alpha: 0.0)!,
-    ] as CFArray
-    if let radial = CGGradient(colorsSpace: space, colors: glowColors, locations: [0, 1]) {
-      ctx.drawRadialGradient(
-        radial,
-        startCenter: CGPoint(x: -radius * 0.18, y: radius * 0.58), startRadius: 0,
-        endCenter: CGPoint(x: -radius * 0.18, y: radius * 0.58), endRadius: radius * 0.75,
-        options: []
-      )
-      ctx.drawRadialGradient(
-        radial,
-        startCenter: CGPoint(x: -radius * 0.78, y: radius * 0.42), startRadius: 0,
-        endCenter: CGPoint(x: -radius * 0.78, y: radius * 0.42), endRadius: radius * 0.34,
-        options: []
-      )
-      ctx.drawRadialGradient(
-        radial,
-        startCenter: CGPoint(x: radius * 0.80, y: radius * 0.24), startRadius: 0,
-        endCenter: CGPoint(x: radius * 0.80, y: radius * 0.24), endRadius: radius * 0.32,
-        options: []
-      )
-    }
-    ctx.restoreGState()
-
-    // 2. Very subtle soft edge definition (no harsh cartoon outline).
-    ctx.addPath(bodyPath)
-    ctx.setStrokeColor(Self.outlineColor)
-    ctx.setLineWidth(max(1.5, radius * 0.012))
-    ctx.strokePath()
-
-    // 3. Facial expression positioned in the upper-middle of Ditto.
-    ctx.saveGState()
-    ctx.translateBy(x: 0, y: radius * 0.32)
-    ctx.rotate(by: roll * 0.42)
-    drawExpression(
-      in: ctx,
-      space: space,
-      eyeSpacing: radius * 0.44,
-      expression: expression,
-      showJoyFlowers: true,
-      flowerRadius: radius,
-      time: time
-    )
-    ctx.restoreGState()
 
     ctx.restoreGState()
 
@@ -452,6 +498,49 @@ final class DittoRenderer {
     ctx.addPath(path)
     ctx.setFillColor(color)
     ctx.fillPath()
+  }
+
+  // MARK: - Ditto Bulbasaur
+
+  /// Renders the illustrated Ditto Bulbasaur sprite with live reactive Ditto expressions
+  /// drawn onto its blank face.
+  private func drawBulbasaurDitto(
+    in ctx: CGContext,
+    space: CGColorSpace,
+    radius r: CGFloat,
+    roll: CGFloat,
+    time: TimeInterval,
+    expression: DittoExpression,
+    talkBounce: CGFloat
+  ) {
+    guard let sprite = bulbasaurSprite else { return }
+
+    let aspect = CGFloat(sprite.width) / CGFloat(sprite.height)
+    let drawH = r * 1.88
+    let drawW = drawH * aspect
+    let drawRect = CGRect(x: -drawW * 0.5, y: -r * 0.88, width: drawW, height: drawH)
+
+    ctx.saveGState()
+    ctx.interpolationQuality = .high
+    ctx.draw(sprite, in: drawRect)
+
+    // Position Ditto's live reactive expression squarely on Bulbasaur's blank face
+    // using delicate linework matching the sprite's own outline weight.
+    let faceCenter = CGPoint(x: -drawW * 0.045, y: drawRect.minY + drawH * 0.36)
+    ctx.translateBy(x: faceCenter.x, y: faceCenter.y)
+    ctx.rotate(by: roll * 0.25)
+    drawExpression(
+      in: ctx,
+      space: space,
+      eyeSpacing: drawW * 0.27,
+      expression: expression,
+      showJoyFlowers: true,
+      flowerRadius: r * 0.95,
+      time: time,
+      lineScale: 0.46,
+      ink: Self.bulbaOutline
+    )
+    ctx.restoreGState()
   }
 
   /// Canonical Ditto silhouette matching the grass reference image:
@@ -829,13 +918,15 @@ final class DittoRenderer {
     expression: DittoExpression,
     showJoyFlowers: Bool,
     flowerRadius: CGFloat,
-    time: TimeInterval
+    time: TimeInterval,
+    lineScale: CGFloat = 1.0,
+    ink: CGColor = DittoRenderer.inkColor
   ) {
     let halfEye = s * 0.5
     let eyeY = s * 0.16
-    let mouthY = -s * 0.18
-    let dotR = max(2.2, s * 0.085)
-    let strokeW = max(2.0, s * 0.062)
+    let mouthY = -s * 0.14
+    let dotR = max(2.0, s * 0.085 * lineScale)
+    let strokeW = max(1.6, s * 0.062 * lineScale)
 
     // 1. Optional shy blush (mild smile reference image).
     if expression == .mildSmile {
@@ -861,12 +952,12 @@ final class DittoRenderer {
       let ex = side * halfEye
       switch expression {
       case .neutral, .tongue, .mildSmile, .shocked:
-        ctx.setFillColor(Self.inkColor)
+        ctx.setFillColor(ink)
         ctx.fillEllipse(in: CGRect(x: ex - dotR, y: eyeY - dotR, width: dotR * 2, height: dotR * 2))
 
       case .sleepy:
         // Small downward-curved sleepy arcs (moon Ditto reference).
-        ctx.setStrokeColor(Self.inkColor)
+        ctx.setStrokeColor(ink)
         ctx.setLineWidth(strokeW)
         ctx.move(to: CGPoint(x: ex - dotR * 1.4, y: eyeY + dotR * 0.25))
         ctx.addQuadCurve(
@@ -877,7 +968,7 @@ final class DittoRenderer {
 
       case .smileEyesClosed:
         // Cute resting curved closed eyes (purple smiling Ditto reference).
-        ctx.setStrokeColor(Self.inkColor)
+        ctx.setStrokeColor(ink)
         ctx.setLineWidth(strokeW)
         ctx.move(to: CGPoint(x: ex - dotR * 1.35, y: eyeY + dotR * 0.35))
         ctx.addQuadCurve(
@@ -888,7 +979,7 @@ final class DittoRenderer {
 
       case .bigSmile:
         // Happy upward-curved dashes (*joy* reference).
-        ctx.setStrokeColor(Self.inkColor)
+        ctx.setStrokeColor(ink)
         ctx.setLineWidth(strokeW * 1.05)
         ctx.move(to: CGPoint(x: ex - dotR * 1.5, y: eyeY - dotR * 0.2))
         ctx.addQuadCurve(
@@ -899,7 +990,7 @@ final class DittoRenderer {
 
       case .angry:
         // Small crisp `>  <` eyes (left eye `>`, right eye `<`).
-        ctx.setStrokeColor(Self.inkColor)
+        ctx.setStrokeColor(ink)
         ctx.setLineWidth(strokeW * 1.05)
         let tipX = ex - side * dotR * 1.15
         let backX = ex + side * dotR * 1.05
@@ -915,7 +1006,7 @@ final class DittoRenderer {
     case .neutral:
       // Classic wide, very shallow thin Ditto smile (grass Ditto reference).
       let hw = s * 0.82
-      ctx.setStrokeColor(Self.inkColor)
+      ctx.setStrokeColor(ink)
       ctx.setLineWidth(strokeW)
       ctx.move(to: CGPoint(x: -hw, y: mouthY + s * 0.04))
       ctx.addQuadCurve(
@@ -927,7 +1018,7 @@ final class DittoRenderer {
     case .mildSmile:
       // Gentle shy upturned smile.
       let hw = s * 0.78
-      ctx.setStrokeColor(Self.inkColor)
+      ctx.setStrokeColor(ink)
       ctx.setLineWidth(strokeW)
       ctx.move(to: CGPoint(x: -hw, y: mouthY + s * 0.06))
       ctx.addQuadCurve(
@@ -939,7 +1030,7 @@ final class DittoRenderer {
     case .bigSmile:
       // Wide, super happy upturned smile (*joy* reference).
       let hw = s * 0.90
-      ctx.setStrokeColor(Self.inkColor)
+      ctx.setStrokeColor(ink)
       ctx.setLineWidth(strokeW * 1.05)
       ctx.move(to: CGPoint(x: -hw, y: mouthY + s * 0.12))
       ctx.addQuadCurve(
@@ -951,7 +1042,7 @@ final class DittoRenderer {
     case .smileEyesClosed:
       // Wide happy curved smile (purple smiling Ditto reference).
       let hw = s * 0.86
-      ctx.setStrokeColor(Self.inkColor)
+      ctx.setStrokeColor(ink)
       ctx.setLineWidth(strokeW)
       ctx.move(to: CGPoint(x: -hw, y: mouthY + s * 0.10))
       ctx.addQuadCurve(
@@ -1002,7 +1093,7 @@ final class DittoRenderer {
       ctx.strokePath()
 
       // Smile line across the top of the tongue.
-      ctx.setStrokeColor(Self.inkColor)
+      ctx.setStrokeColor(ink)
       ctx.setLineWidth(strokeW)
       ctx.move(to: CGPoint(x: -hw, y: mouthY + s * 0.06))
       ctx.addQuadCurve(
@@ -1014,7 +1105,7 @@ final class DittoRenderer {
     case .angry:
       // Wide downward frown (angry Ditto plush reference).
       let hw = s * 0.78
-      ctx.setStrokeColor(Self.inkColor)
+      ctx.setStrokeColor(ink)
       ctx.setLineWidth(strokeW * 1.05)
       ctx.move(to: CGPoint(x: -hw, y: mouthY - s * 0.10))
       ctx.addQuadCurve(

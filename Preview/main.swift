@@ -144,6 +144,7 @@ func writeExpressionSheet(mode: DittoMode, filename: String) throws {
 }
 
 try writeExpressionSheet(mode: .fullBody, filename: "sheet-full-body.png")
+try writeExpressionSheet(mode: .bulbasaur, filename: "sheet-bulbasaur.png")
 if face != nil {
   try writeExpressionSheet(mode: .faceOnly, filename: "sheet-face-only.png")
 }

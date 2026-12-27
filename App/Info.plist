@@ -21,6 +21,6 @@
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>NSCameraUsageDescription</key>
-	<string>PokemonCam shows a live preview of its virtual camera.</string>
+	<string>PokemonCam previews the virtual camera and records local, silent calibration clips when you choose Start.</string>
 </dict>
 </plist>

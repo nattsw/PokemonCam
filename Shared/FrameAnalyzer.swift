@@ -49,7 +49,7 @@ struct FaceFeatures {
       return .sleepy
     }
     if smileScore > 0.65 { return .bigSmile }
-    if mouthOpen > 0.28 && smileScore < 0.35 { return .shocked }
+    if mouthOpen > 0.35 && smileScore < 0.35 { return .shocked }
     if angerScore > 0.55 && smileScore < 0.15 { return .angry }
     if smileScore > 0.28 { return .mildSmile }
     return .neutral
@@ -482,8 +482,9 @@ final class FrameAnalyzer {
 
     guard let mouth = sampleStats(innerRect), let skin = sampleStats(cheekRect) else { return false }
 
-    // A shocked `:O` mouth is dark inside; a tongue fills the lower mouth with bright pink/red.
-    guard mouth.darkShare < 0.38, mouth.luma >= skin.luma * 0.42 else { return false }
+    // An open mouth can look red too. A protruding tongue is also well lit
+    // relative to the cheek, unlike the inside of an open mouth.
+    guard mouth.darkShare < 0.20, mouth.luma >= skin.luma * 0.64 else { return false }
 
     return mouth.redness > skin.redness + 0.022 && mouth.redness > 0.085
   }

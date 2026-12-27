@@ -23,6 +23,8 @@ final class DittoPipeline {
   private var eyesClosedSince: TimeInterval?
   private let eyesClosedHoldDuration: TimeInterval = 2.0
   private var baseline: NeutralBaseline?
+  private var shown: DittoExpression = .neutral
+  private var pending: (expression: DittoExpression, since: TimeInterval)?
 
   func process(_ pixelBuffer: CVPixelBuffer, now: TimeInterval) -> CIImage {
     frameIndex += 1
@@ -38,11 +40,26 @@ final class DittoPipeline {
       face = nil
       eyesClosedSince = nil
       baseline = nil
+      pending = nil
+      shown = .neutral
       return source
     }
 
     let (mask, detected) = analyzer.analyzeAppearance(of: pixelBuffer)
+    let expression = updateExpression(with: detected, now: now)
+    return renderer.compose(
+      source: source, mask: mask, face: face, amount: amount, time: now,
+      mode: mode, expressionOverride: expression
+    )
+  }
+
+  func updateExpression(with detected: FaceFeatures?, now: TimeInterval) -> DittoExpression {
     updateFace(with: detected)
+    guard detected != nil else {
+      pending = nil
+      if face == nil { shown = .neutral; eyesClosedSince = nil }
+      return shown
+    }
 
     let eyesClosedNow = face.map { ($0.eyeOpenA + $0.eyeOpenB) * 0.5 < 0.32 } ?? false
     if eyesClosedNow {
@@ -65,10 +82,23 @@ final class DittoPipeline {
       expression = .neutral
     }
 
-    return renderer.compose(
-      source: source, mask: mask, face: face, amount: amount, time: now,
-      mode: mode, expressionOverride: expression
-    )
+    guard expression != shown else {
+      pending = nil
+      return shown
+    }
+    // Require sustained evidence on entry and bridge brief dropouts on exit.
+    let delay: TimeInterval
+    switch expression {
+    case .angry: delay = 0.20
+    case .tongue, .shocked: delay = 0.12
+    default: delay = (shown == .tongue || shown == .shocked) ? 0.10 : 0
+    }
+    if pending?.expression != expression { pending = (expression, now) }
+    if let candidate = pending, now - candidate.since >= delay {
+      shown = expression
+      pending = nil
+    }
+    return shown
   }
 
   /// Learns the user's own resting face proportions over the first ~0.5s so neutral
@@ -99,7 +129,7 @@ final class DittoPipeline {
   }
 
   private func calibratedScores(for face: FaceFeatures) -> (smile: CGFloat, anger: CGFloat) {
-    guard let b = baseline else { return (face.smile, face.anger) }
+    guard let b = baseline else { return (face.smile, 0) }
 
     let dWidth = face.mouthWidthRatio - b.mouthWidth
     let dLift = face.lipLiftRatio - b.lipLift
@@ -111,13 +141,10 @@ final class DittoPipeline {
     if face.hasBrows {
       let dBrowGap = b.browGap - face.browGapRatio      // positive when brows pull down toward eyes
       let dBrowDrop = face.browDropRatio - b.browDrop   // positive when inner brows tilt downward
-      browAnger = max(
-        clamp01((dBrowGap - 0.035) / 0.07),
-        clamp01((dBrowDrop - 0.035) / 0.07)
-      )
+      browAnger = clamp01((max(dBrowGap, dBrowDrop) - 0.02) / 0.055)
     }
-    let frownAnger = clamp01((-dLift - 0.025) / 0.055)
-    let anger = clamp01(max(browAnger, browAnger * 0.6 + frownAnger * 0.4, frownAnger * 0.85))
+    // A sustained brow furrow is enough, without requiring a downturned mouth.
+    let anger = b.samples >= 15 && face.mouthOpen < 0.22 ? browAnger : 0
     return (smile, anger)
   }
 
